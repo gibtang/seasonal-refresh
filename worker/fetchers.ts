@@ -160,7 +160,7 @@ export async function thsrcCheck(fareUrl: string, timetableUrl: string): Promise
 
 export function moonToday(now = new Date()): unknown {
   const m = moonPhase(now);
-  return { date: now.toISOString().slice(0, 10), phase: m.name, ageDays: Math.round(m.ageDays * 10) / 10, illuminatedFraction: Math.round((1 - Math.cos(m.fraction * 2 * Math.PI)) / 2 * 100) };
+  return { date: now.toISOString().slice(0, 10), phase: m.name, ageDays: Math.round(m.ageDays * 10) / 10, illuminatedFraction: Math.round((1 - Math.cos(m.fraction * 2 * Math.PI)) / 2 * 100), source: "computed (synodic month formula)" };
 }
 
 // ---------- helpers ----------

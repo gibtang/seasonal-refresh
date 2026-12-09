@@ -17,7 +17,7 @@
     {
       "binding": "DB",
       "database_name": "seasonal",
-      "database_id": "PLACEHOLDER_FILL_AFTER_CREATE",
+      "database_id": "997317aa-4dbf-4503-87b7-dbc90a738f15",
       "migrations_dir": "migrations"
     }
   ],
