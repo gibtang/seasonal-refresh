@@ -152,6 +152,11 @@ async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
     results = await runFull(env, slot);
   }
   await sendTelegram(env, formatRunReport(slot, results, Date.now() - start));
+  await env.DATA.put(
+    "_meta/lastrun.json",
+    JSON.stringify({ slot, finishedAt: new Date().toISOString(), durationMs: Date.now() - start, results }),
+    { httpMetadata: { contentType: "application/json" } }
+  );
   return results;
 }
 
@@ -169,6 +174,11 @@ export default {
       const slot = url.searchParams.get("slot") === "6h" ? "6h" : "daily";
       const results = await runSlot(env, slot === "6h" ? "0 */6 * * *" : "0 3 * * *");
       return Response.json({ slot, results });
+    }
+    if (url.pathname === "/lastrun" && req.method === "GET") {
+      const obj = await env.DATA.get("_meta/lastrun.json");
+      if (!obj) return new Response("no run recorded yet", { status: 404 });
+      return new Response(obj.body, { headers: { "Content-Type": "application/json" } });
     }
     if (url.pathname === "/status" && req.method === "GET") {
       const site = url.searchParams.get("site") ?? undefined;

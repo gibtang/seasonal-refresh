@@ -5,9 +5,20 @@ import { estimateBloom, moonPhase, sunTimesUTC, fmtLocal, extractFares, extractS
 const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
 
 async function j<T = unknown>(url: string): Promise<T> {
-  const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
-  if (!r.ok) throw new Error(`${url} -> ${r.status}`);
-  return r.json() as Promise<T>;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
+      if (!r.ok) throw new Error(`${url} -> ${r.status}`);
+      return r.json() as Promise<T>;
+    } catch (e) {
+      lastErr = e;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 1000 * (attempt + 1));
+      await promise;
+    }
+  }
+  throw lastErr;
 }
 
 async function text(url: string): Promise<string> {

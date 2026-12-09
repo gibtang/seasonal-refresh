@@ -6,7 +6,7 @@
     "strict": true,
     "skipLibCheck": true,
     "types": ["@cloudflare/workers-types", "vitest/globals"],
-    "lib": ["ES2022"]
+    "lib": ["ES2024"],
   },
   "include": ["worker/**/*.ts", "test/**/*.ts"]
 }
