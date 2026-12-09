@@ -93,14 +93,35 @@ async function bloomEstimates(site) {
   const today = new Date().toISOString().slice(0, 10);
   const out = [];
   for (const base of site.bloom) {
+    // One archive call per city covering the 5 complete years + current year:
+    // derives the GDD threshold from real data at the 30-yr average bloom date,
+    // then estimates this year's crossing with current-year temps.
     const d = await j(
-      `https://archive-api.open-meteo.com/v1/archive?latitude=${base.lat}&longitude=${base.lon}&start_date=${YEAR}-01-01&end_date=${today}&daily=temperature_2m_mean`
+      `https://archive-api.open-meteo.com/v1/archive?latitude=${base.lat}&longitude=${base.lon}&start_date=${YEAR - 5}-01-01&end_date=${today}&daily=temperature_2m_mean`
     );
     const means = (d.daily?.time ?? []).map((day, i) => ({ date: day, tmean: d.daily.temperature_2m_mean[i] ?? 0 }));
-    out.push(estimateBloom(base, means, YEAR));
+    const derivedGdd = deriveGdd(base, means, YEAR);
+    out.push(estimateBloom({ ...base, gddFirst: derivedGdd }, means, YEAR));
     await sleep(1500);
   }
   return { bloom: out, note: "Estimates: 30-yr averages adjusted by current-year growing-degree-days. Verify with local reports.", source: "JMA/KMA norms + Open-Meteo ERA5" };
+}
+
+// Mean cumulative positive-degree-days from Jan 1 to the 30-yr average first-bloom date,
+// over the last 5 complete years. Self-calibrates the threshold per city.
+function deriveGdd(base, dailyMeans, year) {
+  const cutoff = base.baseFirst; // MM-DD
+  const sums = [];
+  for (let y = year - 5; y < year; y++) {
+    let sum = 0;
+    for (const d of dailyMeans) {
+      if (!d.date.startsWith(String(y))) continue;
+      if (d.date.slice(5) > cutoff) break;
+      sum += Math.max(0, d.tmean);
+    }
+    if (sum > 0) sums.push(sum);
+  }
+  return Math.round(avg(sums)) || base.gddFirst;
 }
 
 // Port of worker/pure.ts estimateBloom (kept in sync; see pure.test.ts).
