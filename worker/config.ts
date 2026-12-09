@@ -16,6 +16,7 @@ export type SiteCfg = {
   key: string;
   destinations: Dest[];
   holidayCC?: string;
+  holidayGoogle?: string; // Google Calendar region id
   currencies?: string[];
   bloom?: BloomBase[];
   sunriseSpots?: Dest[];

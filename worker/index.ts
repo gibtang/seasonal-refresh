@@ -1,6 +1,6 @@
 // seasonal-refresh worker entry: scheduled runs + manual trigger/status API.
 import { SITES, type SiteCfg } from "./config";
-import { UA, forecast, fx, holidays, moonToday, sunTables, thsrcCheck } from "./fetchers";
+import { UA, forecast, fx, holidays, holidaysGoogle, moonToday, sunTables, thsrcCheck } from "./fetchers";
 import { formatRunReport, sendTelegram } from "./notify";
 import { getIndex, getThsrcState, putSnapshot, setThsrcState } from "./store";
 
@@ -66,9 +66,12 @@ async function runShared(env: Env, results: RunResult[]): Promise<void> {
 
 async function runHolidays(env: Env, sites: SiteCfg[], results: RunResult[], year: number): Promise<void> {
   for (const site of sites) {
-    if (!site.holidayCC) continue;
+    if (!site.holidayCC && !site.holidayGoogle) continue;
     try {
-      await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, year));
+      const payload = site.holidayGoogle
+        ? await holidaysGoogle(site.holidayGoogle, year)
+        : await holidays(site.holidayCC!, year);
+      await putSnapshot(env, site.key, "holidays", payload);
       results.push({ site: site.key, dataset: "holidays", ok: true });
     } catch (e) {
       results.push({ site: site.key, dataset: "holidays", ok: false, detail: detail(e) });

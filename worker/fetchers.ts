@@ -100,6 +100,26 @@ export async function holidays(cc: string, year: number): Promise<unknown> {
   return { country: cc, holidays: all, source: "nager.date v3" };
 }
 
+// ---------- Holidays: Google public calendar (countries nager.date does not cover) ----------
+export async function holidaysGoogle(region: string, year: number): Promise<unknown> {
+  const url = `https://calendar.google.com/calendar/ical/en.${region}.official%23holiday@group.v.calendar.google.com/public/basic.ics`;
+  const r = await fetch(url, { headers: { "User-Agent": UA } });
+  if (!r.ok) throw new Error(`google-ics ${region} -> ${r.status}`);
+  const ics = await r.text();
+  const holidays: { date: string; name: string }[] = [];
+  const events = ics.split("BEGIN:VEVENT").slice(1);
+  for (const ev of events) {
+    const dt = ev.match(/DTSTART;[^:\n]*:(\d{4})(\d{2})(\d{2})/);
+    const summary = ev.match(/SUMMARY:[^\n]+/);
+    if (!dt || !summary) continue;
+    holidays.push({ date: `${dt[1]}-${dt[2]}-${dt[3]}`, name: summary[0].slice(8).trim() });
+  }
+  const filtered = holidays.filter((h) => h.date.startsWith(String(year)) || h.date.startsWith(String(year + 1)));
+  if (!filtered.length) throw new Error(`google-ics ${region}: no holidays parsed for ${year}`);
+  filtered.sort((a, b) => a.date.localeCompare(b.date));
+  return { region, holidays: filtered, source: "Google public holiday calendar" };
+}
+
 // ---------- FX ----------
 export async function fx(): Promise<unknown> {
   const d = await j<{ result: string; rates: Record<string, number>; time_last_update_utc: string }>(
