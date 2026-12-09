@@ -33,40 +33,6 @@ async function text(url: string): Promise<string> {
 }
 
 // ---------- Climate: monthly normals from last 5 full years (ERA5) ----------
-export async function climateNormals(site: SiteCfg, year: number): Promise<unknown> {
-  const locs = site.climateLocs ?? site.destinations;
-  const out = [];
-  for (const loc of locs) {
-    const start = `${year - 5}-01-01`;
-    const end = `${year - 1}-12-31`;
-    const d = await j<{ daily?: { time: string[]; temperature_2m_mean: (number | null)[]; precipitation_sum: (number | null)[] } }>(
-      `https://archive-api.open-meteo.com/v1/archive?latitude=${loc.lat}&longitude=${loc.lon}&start_date=${start}&end_date=${end}&daily=temperature_2m_mean,precipitation_sum`
-    );
-    // aggregate by month across the 5 years
-    const tMonthly = Array.from({ length: 12 }, () => [] as number[]);
-    const pMonthly = Array.from({ length: 12 }, () => [] as number[]);
-    d.daily?.time.forEach((day, i) => {
-      const m = Number(day.slice(5, 7)) - 1;
-      const t = d.daily!.temperature_2m_mean[i];
-      const p = d.daily!.precipitation_sum[i];
-      if (t != null) tMonthly[m].push(t);
-      if (p != null) pMonthly[m].push(p);
-    });
-    out.push({
-      location: loc.name,
-      lat: loc.lat,
-      lon: loc.lon,
-      months: tMonthly.map((vals, m) => ({
-        month: m + 1,
-        tempMeanC: round1(avg(vals)),
-        precipMmPerDay: round1(avg(pMonthly[m])),
-        days: vals.length,
-      })),
-    });
-  }
-  return { locations: out, period: `${year - 5}-01-01..${year - 1}-12-31`, source: "Open-Meteo ERA5 archive" };
-}
-
 // ---------- Forecast: 7 days ----------
 type DailyBlock = {
   time: string[];
@@ -145,19 +111,6 @@ export async function fx(): Promise<unknown> {
 }
 
 // ---------- Bloom ----------
-export async function bloom(site: SiteCfg, year: number): Promise<unknown> {
-  if (!site.bloom?.length) return null;
-  const out = [];
-  for (const base of site.bloom) {
-    const d = await j<{ daily?: { time: string[]; temperature_2m_mean: (number | null)[] } }>(
-      `https://archive-api.open-meteo.com/v1/archive?latitude=${base.lat}&longitude=${base.lon}&start_date=${year}-01-01&end_date=${new Date().toISOString().slice(0, 10)}&daily=temperature_2m_mean`
-    );
-    const means = (d.daily?.time ?? []).map((day, i) => ({ date: day, tmean: d.daily!.temperature_2m_mean[i] ?? 0 }));
-    out.push(estimateBloom(base, means, year));
-  }
-  return { bloom: out, note: "Estimates: 30-yr averages adjusted by current-year growing-degree-days. Verify with local reports.", source: "JMA/KMA norms + Open-Meteo ERA5" };
-}
-
 // ---------- THSRC change detector ----------
 export async function thsrcCheck(fareUrl: string, timetableUrl: string): Promise<{
   fareText: string;

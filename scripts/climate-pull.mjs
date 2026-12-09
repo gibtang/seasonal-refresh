@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// Pulls climate normals + bloom temperature data from Open-Meteo archive (ERA5)
+// and POSTs them to the seasonal-refresh worker /ingest.
+// Runs from GitHub Actions (hosted runners) because CF Workers egress IPs are
+// hard-throttled (sustained 429) by Open-Meteo's shared-IP rate limiting.
+//
+// Env: SEASONAL_URL (worker base), SEASONAL_AUTH_TOKEN, node >= 18.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const { SITES } = JSON.parse(readFileSync(join(ROOT, "worker/config.json"), "utf8"));
+
+const BASE = process.env.SEASONAL_URL ?? "https://seasonal-refresh.gibtang.workers.dev";
+const TOKEN = process.env.SEASONAL_AUTH_TOKEN;
+if (!TOKEN) {
+  console.error("SEASONAL_AUTH_TOKEN not set");
+  process.exit(1);
+}
+const YEAR = new Date().getUTCFullYear();
+
+async function j(url) {
+  let lastErr;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const r = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!r.ok) throw new Error(`${url} -> ${r.status}`);
+      return await r.json();
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e);
+      const waitMs = msg.includes("-> 429") ? [4000, 10000, 20000][attempt] ?? 20000 : 1000 * (attempt + 1);
+      await new Promise((res) => setTimeout(res, waitMs));
+    }
+  }
+  throw lastErr;
+}
+
+async function ingest(site, dataset, payload, validUntil) {
+  const r = await fetch(`${BASE}/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ site, dataset, payload, validUntil }),
+  });
+  if (!r.ok) throw new Error(`ingest ${site}/${dataset} -> ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+const round1 = (v) => Math.round(v * 10) / 10;
+const avg = (vals) => (vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0);
+
+function sleep(ms) {
+  return new Promise((res) => setTimeout(res, ms));
+}
+
+async function climateNormals(site) {
+  const locs = site.climateLocs ?? site.destinations;
+  const out = [];
+  for (const loc of locs) {
+    const start = `${YEAR - 5}-01-01`;
+    const end = `${YEAR - 1}-12-31`;
+    const d = await j(
+      `https://archive-api.open-meteo.com/v1/archive?latitude=${loc.lat}&longitude=${loc.lon}&start_date=${start}&end_date=${end}&daily=temperature_2m_mean,precipitation_sum`
+    );
+    const tMonthly = Array.from({ length: 12 }, () => []);
+    const pMonthly = Array.from({ length: 12 }, () => []);
+    d.daily?.time.forEach((day, i) => {
+      const m = Number(day.slice(5, 7)) - 1;
+      const t = d.daily.temperature_2m_mean[i];
+      const p = d.daily.precipitation_sum[i];
+      if (t != null) tMonthly[m].push(t);
+      if (p != null) pMonthly[m].push(p);
+    });
+    out.push({
+      location: loc.name,
+      lat: loc.lat,
+      lon: loc.lon,
+      months: tMonthly.map((vals, m) => ({
+        month: m + 1,
+        tempMeanC: round1(avg(vals)),
+        precipMmPerDay: round1(avg(pMonthly[m])),
+        days: vals.length,
+      })),
+    });
+    await sleep(1500); // archive API pace
+  }
+  return { locations: out, period: `${YEAR - 5}-01-01..${YEAR - 1}-12-31`, source: "Open-Meteo ERA5 archive" };
+}
+
+async function bloomEstimates(site) {
+  if (!site.bloom?.length) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const out = [];
+  for (const base of site.bloom) {
+    const d = await j(
+      `https://archive-api.open-meteo.com/v1/archive?latitude=${base.lat}&longitude=${base.lon}&start_date=${YEAR}-01-01&end_date=${today}&daily=temperature_2m_mean`
+    );
+    const means = (d.daily?.time ?? []).map((day, i) => ({ date: day, tmean: d.daily.temperature_2m_mean[i] ?? 0 }));
+    out.push(estimateBloom(base, means, YEAR));
+    await sleep(1500);
+  }
+  return { bloom: out, note: "Estimates: 30-yr averages adjusted by current-year growing-degree-days. Verify with local reports.", source: "JMA/KMA norms + Open-Meteo ERA5" };
+}
+
+// Port of worker/pure.ts estimateBloom (kept in sync; see pure.test.ts).
+function estimateBloom(base, dailyMeans, year) {
+  let sum = 0;
+  let firstDate = null;
+  const j1 = `${year}-01-01`;
+  for (const d of dailyMeans) {
+    if (d.date < j1) continue;
+    sum += Math.max(0, d.tmean);
+    if (sum >= base.gddFirst && !firstDate) {
+      firstDate = d.date;
+      break;
+    }
+  }
+  if (!firstDate) {
+    return {
+      city: base.city,
+      firstEstimate: `${year}-${base.baseFirst}`,
+      fullEstimate: `${year}-${base.baseFull}`,
+      method: "30yr-average (season not yet estimable)",
+    };
+  }
+  const first = new Date(`${firstDate}T00:00:00Z`);
+  const spreadDays =
+    Math.round(
+      (Date.parse(`${year}-${base.baseFull}T00:00:00Z`) - Date.parse(`${year}-${base.baseFirst}T00:00:00Z`)) / 86400000
+    ) || 7;
+  const full = new Date(first.getTime() + spreadDays * 86400000);
+  return {
+    city: base.city,
+    firstEstimate: first.toISOString().slice(0, 10),
+    fullEstimate: full.toISOString().slice(0, 10),
+    method: "gdd-adjusted (base 30yr avg + current-year temps)",
+    gddAtEstimate: Math.round(sum),
+  };
+}
+
+const sites = process.argv[2] ? [process.argv[2]] : Object.values(SITES);
+let failed = 0;
+for (const site of sites) {
+  try {
+    const climate = await climateNormals(site);
+    await ingest(site.key, "climate", climate);
+    console.log(`ok climate ${site.key}`);
+  } catch (e) {
+    failed++;
+    console.error(`FAIL climate ${site.key}: ${String(e).slice(0, 200)}`);
+  }
+  try {
+    const bloom = await bloomEstimates(site);
+    if (bloom) {
+      await ingest(site.key, "bloom", bloom);
+      console.log(`ok bloom ${site.key}`);
+    }
+  } catch (e) {
+    failed++;
+    console.error(`FAIL bloom ${site.key}: ${String(e).slice(0, 200)}`);
+  }
+}
+console.log(`done, failures: ${failed}`);
+process.exit(failed > 0 ? 1 : 0);

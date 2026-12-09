@@ -1,6 +1,6 @@
 // seasonal-refresh worker entry: scheduled runs + manual trigger/status API.
 import { SITES, type SiteCfg } from "./config";
-import { UA, bloom, climateNormals, forecast, fx, holidays, moonToday, sunTables, thsrcCheck } from "./fetchers";
+import { UA, forecast, fx, holidays, moonToday, sunTables, thsrcCheck } from "./fetchers";
 import { formatRunReport, sendTelegram } from "./notify";
 import { getIndex, getThsrcState, putSnapshot, setThsrcState } from "./store";
 
@@ -31,13 +31,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
   } catch (e) {
     add({ site: site.key, dataset: "forecast", ok: false, detail: detail(e) });
   }
-  // Climate normals
-  try {
-    await putSnapshot(env, site.key, "climate", await climateNormals(site, year));
-    add({ site: site.key, dataset: "climate", ok: true });
-  } catch (e) {
-    add({ site: site.key, dataset: "climate", ok: false, detail: detail(e) });
-  }
+  // Climate + bloom: ingested by GH Action (see scripts/climate-pull.mjs)
   // Holidays
   if (site.holidayCC) {
     try {
@@ -45,18 +39,6 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
       add({ site: site.key, dataset: "holidays", ok: true });
     } catch (e) {
       add({ site: site.key, dataset: "holidays", ok: false, detail: detail(e) });
-    }
-  }
-  // Bloom
-  if (site.bloom) {
-    try {
-      const payload = await bloom(site, year);
-      if (payload) {
-        await putSnapshot(env, site.key, "bloom", payload);
-        add({ site: site.key, dataset: "bloom", ok: true });
-      }
-    } catch (e) {
-      add({ site: site.key, dataset: "bloom", ok: false, detail: detail(e) });
     }
   }
   // Sun tables
@@ -97,7 +79,9 @@ async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   const results: RunResult[] = [];
   const sites = Object.values(SITES);
   await runShared(env, results);
-  // Sites in small waves: archive-api throttles hard under full burst
+  // Climate + bloom come from GitHub Actions (scripts/climate-pull.mjs) — CF Workers
+  // egress is hard-throttled (429) by Open-Meteo's archive API. Worker cron keeps
+  // forecast/fx/moon/holidays/sun/THSRC only.
   for (let i = 0; i < sites.length; i += 4) {
     await Promise.all(sites.slice(i, i + 4).map((s) => refreshSite(env, s, results, year)));
   }
@@ -164,6 +148,16 @@ export default {
       return new Response(JSON.stringify({ status: r.status, bytes: body.length, head: body.slice(0, 200) }), {
         headers: { "Content-Type": "application/json" },
       });
+    }
+    if (url.pathname === "/ingest" && req.method === "POST") {
+      const token = req.headers.get("Authorization")?.replace("Bearer ", "");
+      if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
+      const body = (await req.json()) as { site: string; dataset: string; payload: unknown; validUntil?: string };
+      if (!body.site || !body.dataset || body.payload === undefined) {
+        return new Response("need site + dataset + payload", { status: 400 });
+      }
+      const meta = await putSnapshot(env, body.site, body.dataset, body.payload, body.validUntil);
+      return Response.json({ ok: true, meta });
     }
     if (url.pathname === "/payload" && req.method === "GET") {
       const token = req.headers.get("Authorization")?.replace("Bearer ", "");

@@ -1,0 +1,20 @@
+name: seasonal-climate
+
+on:
+  schedule:
+    # Daily 03:30 UTC — bloom temps need current-year data; climate is cheap to redo
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/climate-pull.mjs
+        env:
+          SEASONAL_URL: https://seasonal-refresh.gibtang.workers.dev
+          SEASONAL_AUTH_TOKEN: ${{ secrets.SEASONAL_AUTH_TOKEN }}
