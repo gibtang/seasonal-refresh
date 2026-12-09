@@ -32,15 +32,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
     add({ site: site.key, dataset: "forecast", ok: false, detail: detail(e) });
   }
   // Climate + bloom: ingested by GH Action (see scripts/climate-pull.mjs)
-  // Holidays
-  if (site.holidayCC) {
-    try {
-      await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, year));
-      add({ site: site.key, dataset: "holidays", ok: true });
-    } catch (e) {
-      add({ site: site.key, dataset: "holidays", ok: false, detail: detail(e) });
-    }
-  }
+  // Holidays handled by sequential runHolidays()
   // Sun tables
   if (site.sunriseSpots) {
     try {
@@ -72,6 +64,21 @@ async function runShared(env: Env, results: RunResult[]): Promise<void> {
   }
 }
 
+async function runHolidays(env: Env, sites: SiteCfg[], results: RunResult[], year: number): Promise<void> {
+  for (const site of sites) {
+    if (!site.holidayCC) continue;
+    try {
+      await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, year));
+      results.push({ site: site.key, dataset: "holidays", ok: true });
+    } catch (e) {
+      results.push({ site: site.key, dataset: "holidays", ok: false, detail: detail(e) });
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 800);
+    await promise;
+  }
+}
+
 async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   const slot = cron === "0 3 * * *" ? "daily" : "6h";
   const year = new Date().getUTCFullYear(); // request scope — module-scope Date is unreliable in Workers
@@ -85,6 +92,8 @@ async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   for (let i = 0; i < sites.length; i += 4) {
     await Promise.all(sites.slice(i, i + 4).map((s) => refreshSite(env, s, results, year)));
   }
+  // Holidays: nager.date returns empty bodies under concurrent load — run sequentially, paced
+  await runHolidays(env, sites, results, year);
   if (slot === "daily") {
     try {
       results.push(await thsrcDetect(env));
