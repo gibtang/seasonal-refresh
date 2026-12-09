@@ -6,15 +6,18 @@ export const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
 
 async function j<T = unknown>(url: string): Promise<T> {
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
       if (!r.ok) throw new Error(`${url} -> ${r.status}`);
       return r.json() as Promise<T>;
     } catch (e) {
       lastErr = e;
+      // Shared CF egress IPs hit Open-Meteo 429s intermittently: back off hard on rate limits
+      const msg = String(e);
+      const waitMs = msg.includes("-> 429") ? [4000, 10000, 20000][attempt] ?? 20000 : 1000 * (attempt + 1);
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 1000 * (attempt + 1));
+      setTimeout(resolve, waitMs);
       await promise;
     }
   }
