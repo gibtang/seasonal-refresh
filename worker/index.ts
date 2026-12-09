@@ -16,9 +16,8 @@ type Env = {
 
 type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
 
-const YEAR = new Date().getUTCFullYear();
 
-async function refreshSite(env: Env, site: SiteCfg, results: RunResult[]): Promise<void> {
+async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: number): Promise<void> {
   const add = (r: RunResult) => results.push(r);
   // Forecast
   try {
@@ -29,7 +28,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[]): Promi
   }
   // Climate normals
   try {
-    await putSnapshot(env, site.key, "climate", await climateNormals(site, YEAR));
+    await putSnapshot(env, site.key, "climate", await climateNormals(site, year));
     add({ site: site.key, dataset: "climate", ok: true });
   } catch (e) {
     add({ site: site.key, dataset: "climate", ok: false, detail: String(e).slice(0, 120) });
@@ -37,7 +36,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[]): Promi
   // Holidays
   if (site.holidayCC) {
     try {
-      await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, YEAR));
+      await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, year));
       add({ site: site.key, dataset: "holidays", ok: true });
     } catch (e) {
       add({ site: site.key, dataset: "holidays", ok: false, detail: String(e).slice(0, 120) });
@@ -46,7 +45,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[]): Promi
   // Bloom
   if (site.bloom) {
     try {
-      const payload = await bloom(site, YEAR);
+      const payload = await bloom(site, year);
       if (payload) {
         await putSnapshot(env, site.key, "bloom", payload);
         add({ site: site.key, dataset: "bloom", ok: true });
@@ -59,7 +58,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[]): Promi
   if (site.sunriseSpots) {
     try {
       const cc = site.holidayCC ?? "TW";
-      await putSnapshot(env, site.key, "sun", sunTables(site, YEAR, cc));
+      await putSnapshot(env, site.key, "sun", sunTables(site, year, cc));
       add({ site: site.key, dataset: "sun", ok: true });
     } catch (e) {
       add({ site: site.key, dataset: "sun", ok: false, detail: String(e).slice(0, 120) });
@@ -88,12 +87,13 @@ async function runShared(env: Env, results: RunResult[]): Promise<void> {
 
 async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   const slot = cron === "0 3 * * *" ? "daily" : "6h";
+  const year = new Date().getUTCFullYear(); // request scope — module-scope Date is unreliable in Workers
   const start = Date.now();
   const results: RunResult[] = [];
   const sites = Object.values(SITES);
   await runShared(env, results);
   // Sites concurrently: wall time ~= slowest site, well inside cron limits
-  await Promise.all(sites.map((s) => refreshSite(env, s, results)));
+  await Promise.all(sites.map((s) => refreshSite(env, s, results, year)));
   if (slot === "daily") {
     try {
       results.push(await thsrcDetect(env));
@@ -145,6 +145,16 @@ export default {
     if (url.pathname === "/lastrun" && req.method === "GET") {
       const obj = await env.DATA.get("_meta/lastrun.json");
       if (!obj) return new Response("no run recorded yet", { status: 404 });
+      return new Response(obj.body, { headers: { "Content-Type": "application/json" } });
+    }
+    if (url.pathname === "/payload" && req.method === "GET") {
+      const token = req.headers.get("Authorization")?.replace("Bearer ", "");
+      if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
+      const site = url.searchParams.get("site");
+      const dataset = url.searchParams.get("dataset");
+      if (!site || !dataset) return new Response("need site + dataset", { status: 400 });
+      const obj = await env.DATA.get(`sites/${site}/${dataset}.json`);
+      if (!obj) return new Response("not found", { status: 404 });
       return new Response(obj.body, { headers: { "Content-Type": "application/json" } });
     }
     if (url.pathname === "/status" && req.method === "GET") {
