@@ -2,7 +2,7 @@
 import { ALL_CURRENCIES, SITES, TZ_OFFSETS, type SiteCfg } from "./config";
 import { estimateBloom, moonPhase, sunTimesUTC, fmtLocal, extractFares, extractStationPairs } from "./pure";
 
-const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
+export const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
 
 async function j<T = unknown>(url: string): Promise<T> {
   let lastErr: unknown;

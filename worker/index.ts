@@ -1,6 +1,6 @@
 // seasonal-refresh worker entry: scheduled runs + manual trigger/status API.
 import { SITES, type SiteCfg } from "./config";
-import { bloom, climateNormals, forecast, fx, holidays, moonToday, sunTables, thsrcCheck } from "./fetchers";
+import { UA, bloom, climateNormals, forecast, fx, holidays, moonToday, sunTables, thsrcCheck } from "./fetchers";
 import { formatRunReport, sendTelegram } from "./notify";
 import { getIndex, getThsrcState, putSnapshot, setThsrcState } from "./store";
 
@@ -17,6 +17,11 @@ type Env = {
 type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
 
 
+const DETAIL_MAX = 300;
+function detail(e: unknown): string {
+  return String(e).slice(0, DETAIL_MAX);
+}
+
 async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: number): Promise<void> {
   const add = (r: RunResult) => results.push(r);
   // Forecast
@@ -24,14 +29,14 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
     await putSnapshot(env, site.key, "forecast", await forecast(site));
     add({ site: site.key, dataset: "forecast", ok: true });
   } catch (e) {
-    add({ site: site.key, dataset: "forecast", ok: false, detail: String(e).slice(0, 120) });
+    add({ site: site.key, dataset: "forecast", ok: false, detail: detail(e) });
   }
   // Climate normals
   try {
     await putSnapshot(env, site.key, "climate", await climateNormals(site, year));
     add({ site: site.key, dataset: "climate", ok: true });
   } catch (e) {
-    add({ site: site.key, dataset: "climate", ok: false, detail: String(e).slice(0, 120) });
+    add({ site: site.key, dataset: "climate", ok: false, detail: detail(e) });
   }
   // Holidays
   if (site.holidayCC) {
@@ -39,7 +44,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
       await putSnapshot(env, site.key, "holidays", await holidays(site.holidayCC, year));
       add({ site: site.key, dataset: "holidays", ok: true });
     } catch (e) {
-      add({ site: site.key, dataset: "holidays", ok: false, detail: String(e).slice(0, 120) });
+      add({ site: site.key, dataset: "holidays", ok: false, detail: detail(e) });
     }
   }
   // Bloom
@@ -51,7 +56,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
         add({ site: site.key, dataset: "bloom", ok: true });
       }
     } catch (e) {
-      add({ site: site.key, dataset: "bloom", ok: false, detail: String(e).slice(0, 120) });
+      add({ site: site.key, dataset: "bloom", ok: false, detail: detail(e) });
     }
   }
   // Sun tables
@@ -61,7 +66,7 @@ async function refreshSite(env: Env, site: SiteCfg, results: RunResult[], year: 
       await putSnapshot(env, site.key, "sun", sunTables(site, year, cc));
       add({ site: site.key, dataset: "sun", ok: true });
     } catch (e) {
-      add({ site: site.key, dataset: "sun", ok: false, detail: String(e).slice(0, 120) });
+      add({ site: site.key, dataset: "sun", ok: false, detail: detail(e) });
     }
   }
 }
@@ -76,7 +81,7 @@ async function runShared(env: Env, results: RunResult[]): Promise<void> {
       results.push({ site: site.key, dataset: "fx", ok: true });
     }
   } catch (e) {
-    for (const site of sites) results.push({ site: site.key, dataset: "fx", ok: false, detail: String(e).slice(0, 120) });
+    for (const site of sites) results.push({ site: site.key, dataset: "fx", ok: false, detail: detail(e) });
   }
   const moon = moonToday();
   for (const site of sites) {
@@ -92,13 +97,15 @@ async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   const results: RunResult[] = [];
   const sites = Object.values(SITES);
   await runShared(env, results);
-  // Sites concurrently: wall time ~= slowest site, well inside cron limits
-  await Promise.all(sites.map((s) => refreshSite(env, s, results, year)));
+  // Sites in small waves: archive-api throttles hard under full burst
+  for (let i = 0; i < sites.length; i += 4) {
+    await Promise.all(sites.slice(i, i + 4).map((s) => refreshSite(env, s, results, year)));
+  }
   if (slot === "daily") {
     try {
       results.push(await thsrcDetect(env));
     } catch (e) {
-      results.push({ site: "taiwantrainprice", dataset: "thsrc", ok: false, detail: String(e).slice(0, 120) });
+      results.push({ site: "taiwantrainprice", dataset: "thsrc", ok: false, detail: detail(e) });
     }
   }
   await sendTelegram(env, formatRunReport(slot, results, Date.now() - start));
@@ -146,6 +153,17 @@ export default {
       const obj = await env.DATA.get("_meta/lastrun.json");
       if (!obj) return new Response("no run recorded yet", { status: 404 });
       return new Response(obj.body, { headers: { "Content-Type": "application/json" } });
+    }
+    if (url.pathname === "/probe" && req.method === "GET") {
+      const token = req.headers.get("Authorization")?.replace("Bearer ", "");
+      if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
+      const target = url.searchParams.get("url");
+      if (!target) return new Response("need url", { status: 400 });
+      const r = await fetch(target, { headers: { "User-Agent": UA, Accept: "application/json" } });
+      const body = await r.text();
+      return new Response(JSON.stringify({ status: r.status, bytes: body.length, head: body.slice(0, 200) }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
     if (url.pathname === "/payload" && req.method === "GET") {
       const token = req.headers.get("Authorization")?.replace("Bearer ", "");
