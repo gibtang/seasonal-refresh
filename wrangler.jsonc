@@ -1,0 +1,29 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "seasonal-refresh",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "triggers": {
+    "crons": ["0 3 * * *", "0 */6 * * *"]
+  },
+  "r2_buckets": [
+    {
+      "binding": "DATA",
+      "bucket_name": "seasonal-data"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "seasonal",
+      "database_id": "PLACEHOLDER_FILL_AFTER_CREATE",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": { "enabled": true },
+  "vars": {
+    "THSRC_FARE_URL": "https://en.thsrc.com.tw/",
+    "THSRC_TIMETABLE_URL": "https://www.thsrc.com.tw/timetable"
+  }
+}

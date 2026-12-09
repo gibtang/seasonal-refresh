@@ -1,0 +1,151 @@
+// Pure, testable logic: sun times, moon phase, bloom estimation, field diffing.
+
+// ---------- Sun times (NOAA algorithm) ----------
+// Fixed offsets valid: no DST in JP/KR/TW/VN/KH/TH/LA/ID/PH/MY/SG.
+
+function toJulian(dateUTC: Date): number {
+  return dateUTC.getTime() / 86400000 + 2440587.5;
+}
+
+export function sunTimesUTC(
+  lat: number,
+  lon: number,
+  dateUTC: Date,
+  elevationDeg = -0.833 // standard refraction + solar disk
+): { sunrise: Date | null; sunset: Date | null; solarNoon: Date } {
+  const n = toJulian(dateUTC) - 2451544.0 + 0.0008; // midday-anchored days since J2000 (transit lands on target date)
+  const Jstar = n - lon / 360;
+  const M = (357.5291 + 0.98560028 * Jstar) % 360;
+  const C = 1.9148 * Math.sin((M * Math.PI) / 180) + 0.02 * Math.sin((2 * M * Math.PI) / 180) + 0.0003 * Math.sin((3 * M * Math.PI) / 180);
+  const lambda = (M + C + 180 + 102.9372) % 360;
+  const Jtransit = 2451544.5 + Jstar + 0.0053 * Math.sin((M * Math.PI) / 180) - 0.0069 * Math.sin((2 * lambda * Math.PI) / 180);
+  const delta = Math.asin((Math.sin((lambda * Math.PI) / 180)) * 0.39779) * (180 / Math.PI);
+  const cosOmega = (Math.sin((elevationDeg * Math.PI) / 180) - Math.sin((lat * Math.PI) / 180) * Math.sin((delta * Math.PI) / 180)) /
+    (Math.cos((lat * Math.PI) / 180) * Math.cos((delta * Math.PI) / 180));
+  const solarNoon = new Date((Jtransit - 2440587.5) * 86400000);
+  if (cosOmega > 1 || cosOmega < -1) return { sunrise: null, sunset: null, solarNoon }; // polar day/night
+  const omega = Math.acos(cosOmega) * (180 / Math.PI);
+  const jr = Jtransit - omega / 360;
+  const js = Jtransit + omega / 360;
+  return {
+    sunrise: new Date((jr - 2440587.5) * 86400000),
+    sunset: new Date((js - 2440587.5) * 86400000),
+    solarNoon,
+  };
+}
+
+export function fmtLocal(d: Date, tzOffsetMin: number): string {
+  const local = new Date(d.getTime() + tzOffsetMin * 60000);
+  return local.toISOString().slice(11, 16); // HH:MM
+}
+
+export function yearSunTable(
+  lat: number,
+  lon: number,
+  year: number,
+  tzOffsetMin: number
+): { date: string; sunrise: string; sunset: string; dayLength: string }[] {
+  const out: { date: string; sunrise: string; sunset: string; dayLength: string }[] = [];
+  const start = Date.UTC(year, 0, 1);
+  const days = (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 366 : 365;
+  for (let i = 0; i < days; i++) {
+    const d = new Date(start + i * 86400000);
+    const t = sunTimesUTC(lat, lon, d);
+    if (!t.sunrise || !t.sunset) continue;
+    const lenMin = (t.sunset.getTime() - t.sunrise.getTime()) / 60000;
+    out.push({
+      date: d.toISOString().slice(0, 10),
+      sunrise: fmtLocal(t.sunrise, tzOffsetMin),
+      sunset: fmtLocal(t.sunset, tzOffsetMin),
+      dayLength: `${Math.floor(lenMin / 60)}h${String(Math.round(lenMin % 60)).padStart(2, "0")}m`,
+    });
+  }
+  return out;
+}
+
+// ---------- Moon phase ----------
+const SYNODIC = 29.53058867;
+// Reference new moon: 2000-01-06 18:14 UTC
+const REF_NEW_MOON = Date.UTC(2000, 0, 6, 18, 14);
+
+export function moonPhase(date: Date): { ageDays: number; fraction: number; name: string } {
+  let age = ((date.getTime() - REF_NEW_MOON) / 86400000) % SYNODIC;
+  if (age < 0) age += SYNODIC;
+  const fraction = age / SYNODIC;
+  const names = [
+    "New Moon", "Waxing Crescent", "First Quarter", "Waxing Gibbous",
+    "Full Moon", "Waning Gibbous", "Last Quarter", "Waning Crescent",
+  ];
+  const idx = Math.floor(((fraction * 8) + 0.5) % 8);
+  return { ageDays: age, fraction, name: names[idx] };
+}
+
+// ---------- Bloom estimation ----------
+// Growing-degree-day model: accumulate positive daily-mean temps from Jan 1.
+// When the sum passes gddFirst -> estimated first bloom; full bloom = first + base spread.
+export function estimateBloom(
+  base: { city: string; baseFirst: string; baseFull: string; gddFirst: number },
+  dailyMeans: { date: string; tmean: number }[],
+  year: number
+): { city: string; firstEstimate: string; fullEstimate: string; method: string; gddAtEstimate?: number } {
+  let sum = 0;
+  let firstDate: string | null = null;
+  const j1 = `${year}-01-01`;
+  for (const d of dailyMeans) {
+    if (d.date < j1) continue;
+    sum += Math.max(0, d.tmean);
+    if (sum >= base.gddFirst && !firstDate) {
+      firstDate = d.date;
+      break;
+    }
+  }
+  if (!firstDate) {
+    // Not yet reached: fall back to 30-yr average
+    return {
+      city: base.city,
+      firstEstimate: `${year}-${base.baseFirst}`,
+      fullEstimate: `${year}-${base.baseFull}`,
+      method: "30yr-average (season not yet estimable)",
+    };
+  }
+  const first = new Date(`${firstDate}T00:00:00Z`);
+  const spreadDays =
+    Math.round(
+      (Date.parse(`${year}-${base.baseFull}T00:00:00Z`) - Date.parse(`${year}-${base.baseFirst}T00:00:00Z`)) / 86400000
+    ) || 7;
+  const full = new Date(first.getTime() + spreadDays * 86400000);
+  return {
+    city: base.city,
+    firstEstimate: first.toISOString().slice(0, 10),
+    fullEstimate: full.toISOString().slice(0, 10),
+    method: "gdd-adjusted (base 30yr avg + current-year temps)",
+    gddAtEstimate: Math.round(sum),
+  };
+}
+
+// ---------- Field diff (THSRC change detector) ----------
+// Compare extracted numeric fare rows and timetable text, ignoring layout noise.
+export function extractFares(text: string): string[] {
+  const matches = text.match(/NT\$\s?[0-9]{1,4}(?:,[0-9]{3})*/g) ?? [];
+  return matches.map((m) => m.replace(/[\s,]/g, "")).sort();
+}
+
+export function extractStationPairs(text: string): string[] {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /\d{2}:\d{2}/.test(l))
+    .sort();
+  return lines;
+}
+
+export function summarizeChanges(before: string[], after: string[]): string[] {
+  const setB = new Set(before);
+  const setA = new Set(after);
+  const added = [...setA].filter((x) => !setB.has(x)).slice(0, 10);
+  const removed = [...setB].filter((x) => !setA.has(x)).slice(0, 10);
+  const out: string[] = [];
+  if (added.length) out.push(`added: ${added.join(", ")}`);
+  if (removed.length) out.push(`removed: ${removed.join(", ")}`);
+  return out;
+}
