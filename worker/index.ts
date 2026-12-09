@@ -137,9 +137,10 @@ export default {
       const token = req.headers.get("Authorization")?.replace("Bearer ", "");
       if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
       const slot = url.searchParams.get("slot") === "6h" ? "6h" : "daily";
-      // Fire and forget: respond immediately; run survives client disconnect via waitUntil
-      ctx.waitUntil(runSlot(env, slot === "6h" ? "0 */6 * * *" : "0 3 * * *").catch((e) => sendTelegram(env, `seasonal-refresh run CRASHED: ${String(e).slice(0, 300)}`)));
-      return Response.json({ started: true, slot, hint: "GET /lastrun for result" });
+      // Blocking: HTTP requests have no wall limit; client must keep the connection open.
+      // (waitUntil dies ~30s after the response — do not fire-and-forget here.)
+      const results = await runSlot(env, slot === "6h" ? "0 */6 * * *" : "0 3 * * *");
+      return Response.json({ slot, results });
     }
     if (url.pathname === "/lastrun" && req.method === "GET") {
       const obj = await env.DATA.get("_meta/lastrun.json");
