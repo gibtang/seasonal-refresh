@@ -1,5 +1,13 @@
 // Pure, testable logic: sun times, moon phase, bloom estimation, field diffing.
 
+// ---------- Open-Meteo attribution (CC BY 4.0 licence requirement) ----------
+// Required wherever forecast/climate/bloom data renders. Sites must surface
+// payload.attribution (text + link); see docs/snapshot-fallback.md for the contract.
+export const OPEN_METEO_ATTRIBUTION: { text: string; url: string } = {
+  text: "Weather data by Open-Meteo.com",
+  url: "https://open-meteo.com/",
+};
+
 // ---------- Sun times (NOAA algorithm) ----------
 // Fixed offsets valid: no DST in JP/KR/TW/VN/KH/TH/LA/ID/PH/MY/SG.
 
