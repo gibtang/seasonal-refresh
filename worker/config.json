@@ -382,12 +382,14 @@
         {
           "name": "Bali",
           "lat": -8.41,
-          "lon": 115.19
+          "lon": 115.19,
+          "tzOffsetMin": 480
         },
         {
           "name": "Jakarta",
           "lat": -6.21,
-          "lon": 106.85
+          "lon": 106.85,
+          "tzOffsetMin": 420
         }
       ],
       "holidayCC": "ID",

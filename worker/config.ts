@@ -1,7 +1,7 @@
 // Site configuration — data lives in config.json (shared with scripts/climate-pull.mjs).
 import configJson from "./config.json";
 
-export type Dest = { name: string; lat: number; lon: number };
+export type Dest = { name: string; lat: number; lon: number; tzOffsetMin?: number };
 
 export type BloomBase = {
   city: string;

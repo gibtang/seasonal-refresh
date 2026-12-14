@@ -40,7 +40,7 @@ type DailyBlock = {
   temperature_2m_min: number[];
   precipitation_probability_max: (number | null)[];
 };
-type LocResp = { latitude: number; daily: DailyBlock };
+type LocResp = { latitude: number; utc_offset_seconds: number; daily: DailyBlock };
 
 export async function forecast(site: SiteCfg): Promise<unknown> {
   const lats = site.destinations.map((l) => l.lat).join(",");
@@ -55,6 +55,10 @@ export async function forecast(site: SiteCfg): Promise<unknown> {
       if (!block) return { location: loc.name, days: [], error: "response missing this location" };
       return {
         location: loc.name,
+        // Open-Meteo timezone=auto resolves local time per point — e.g. Bali WITA (+8) vs
+        // Jakarta WIB (+7) inside one indonesia-like call. Expose it so consumers can
+        // label/render local times per destination instead of assuming one country offset.
+        utcOffsetMin: Math.round((list[i]?.utc_offset_seconds ?? 0) / 60),
         days: block.time.map((day, k) => ({
           date: day,
           tMaxC: round1(block.temperature_2m_max[k]),
@@ -69,11 +73,14 @@ export async function forecast(site: SiteCfg): Promise<unknown> {
 
 // ---------- Sun tables (computed, no API) ----------
 export function sunTables(site: SiteCfg, year: number, tzCC = "TW"): unknown {
-  const off = TZ_OFFSETS[tzCC] ?? 480;
+  const defaultOff = TZ_OFFSETS[tzCC] ?? 480;
   const spots = site.sunriseSpots ?? site.destinations;
   return {
     year,
     spots: spots.map((s) => {
+      // Per-destination offset: one country can span zones (indonesia-like: Bali WITA +8,
+      // Jakarta WIB +7). Destinations without an explicit offset keep the country default.
+      const off = s.tzOffsetMin ?? defaultOff;
       const first = sunTimesUTC(s.lat, s.lon, new Date(Date.UTC(year, 0, 1)));
       const rows = [];
       for (let day = 0; day < 365; day++) {
@@ -82,7 +89,14 @@ export function sunTables(site: SiteCfg, year: number, tzCC = "TW"): unknown {
         if (!t.sunrise) continue;
         rows.push({ date: d.toISOString().slice(0, 10), sunrise: fmtLocal(t.sunrise, off), sunset: fmtLocal(t.sunset!, off) });
       }
-      return { spot: s.name, lat: s.lat, lon: s.lon, sample: { sunrise: first.sunrise ? fmtLocal(first.sunrise, off) : null }, days: rows };
+      return {
+        spot: s.name,
+        lat: s.lat,
+        lon: s.lon,
+        tzOffsetMin: off,
+        sample: { sunrise: first.sunrise ? fmtLocal(first.sunrise, off) : null },
+        days: rows,
+      };
     }),
     source: "computed (NOAA solar position)",
   };

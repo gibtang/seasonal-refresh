@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { estimateBloom, extractFares, moonPhase, summarizeChanges, sunTimesUTC, yearSunTable } from "../worker/pure";
+import { SITES, type SiteCfg } from "../worker/config";
+import { sunTables } from "../worker/fetchers";
+import { estimateBloom, extractFares, fmtLocal, moonPhase, summarizeChanges, sunTimesUTC, yearSunTable } from "../worker/pure";
 
 describe("sunTimesUTC", () => {
   it("Tokyo 2026-06-21: sunrise 04:32 JST (Jun20 19:32Z), ~14.5h day", () => {
@@ -31,6 +33,33 @@ describe("sunTimesUTC", () => {
     const hours = Number(len.slice(0, len.indexOf("h")));
     expect(hours).toBe(12);
   });
+});
+
+describe("sunTables per-destination offsets (indonesia-like split)", () => {
+  const site: SiteCfg = SITES["indonesia-like.com"];
+
+  it("Bali uses WITA +8 and Jakarta WIB +7", () => {
+    const t = sunTables(site, 2026, site.holidayCC ?? "TW") as {
+      spots: { spot: string; tzOffsetMin: number }[];
+    };
+    const bali = t.spots.find((s) => s.spot === "Bali")!;
+    const jakarta = t.spots.find((s) => s.spot === "Jakarta")!;
+    expect(bali.tzOffsetMin).toBe(480);
+    expect(jakarta.tzOffsetMin).toBe(420);
+  });
+
+  it("rows render the same physical sunrise in each destination's local time", () => {
+    // Each spot's own equinox sunrise rendered in its own zone — not one moment twice.
+    const tables = sunTables(site, 2026, "ID") as {
+      spots: { spot: string; days: { date: string; sunrise: string }[] }[];
+    };
+    const equinox = new Date(Date.UTC(2026, 2, 20));
+    const bali = tables.spots.find((s) => s.spot === "Bali")!.days.find((r) => r.date === "2026-03-20")!;
+    const jakarta = tables.spots.find((s) => s.spot === "Jakarta")!.days.find((r) => r.date === "2026-03-20")!;
+    expect(bali.sunrise).toBe(fmtLocal(sunTimesUTC(-8.41, 115.19, equinox).sunrise!, 480));
+    expect(jakarta.sunrise).toBe(fmtLocal(sunTimesUTC(-6.21, 106.85, equinox).sunrise!, 420));
+  });
+
 });
 
 describe("moonPhase", () => {
