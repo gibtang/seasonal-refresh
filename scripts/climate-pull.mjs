@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { buildClimateAuditRequest } from "./climate-run-audit.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { SITES } = JSON.parse(readFileSync(join(ROOT, "worker/config.json"), "utf8"));
@@ -18,7 +19,11 @@ if (!TOKEN) {
   console.error("SEASONAL_AUTH_TOKEN not set");
   process.exit(1);
 }
-const YEAR = new Date().getUTCFullYear();
+const startedMs = Date.now();
+const runId = process.env.GITHUB_RUN_ID
+  ? `climate:${process.env.GITHUB_RUN_ID}:${process.env.GITHUB_RUN_ATTEMPT ?? "1"}`
+  : `climate:${startedMs}`;
+const YEAR = new Date(startedMs).getUTCFullYear();
 
 async function j(url) {
   let lastErr;
@@ -174,26 +179,53 @@ function estimateBloom(base, dailyMeans, year) {
 }
 
 const sites = process.argv[2] ? [process.argv[2]] : Object.values(SITES);
-let failed = 0;
-for (const site of sites) {
-  try {
-    const climate = await climateNormals(site);
-    await ingest(site.key, "climate", climate);
-    console.log(`ok climate ${site.key}`);
-  } catch (e) {
-    failed++;
-    console.error(`FAIL climate ${site.key}: ${String(e).slice(0, 200)}`);
-  }
-  try {
-    const bloom = await bloomEstimates(site);
-    if (bloom) {
-      await ingest(site.key, "bloom", bloom);
-      console.log(`ok bloom ${site.key}`);
+const results = [];
+let fatalError;
+try {
+  for (const site of sites) {
+    try {
+      const climate = await climateNormals(site);
+      await ingest(site.key, "climate", climate);
+      results.push({ site: site.key, dataset: "climate", ok: true });
+      console.log(`ok climate ${site.key}`);
+    } catch (e) {
+      results.push({ site: site.key, dataset: "climate", ok: false, detail: String(e).slice(0, 200) });
+      console.error(`FAIL climate ${site.key}: ${String(e).slice(0, 200)}`);
     }
-  } catch (e) {
-    failed++;
-    console.error(`FAIL bloom ${site.key}: ${String(e).slice(0, 200)}`);
+    try {
+      const bloom = await bloomEstimates(site);
+      if (bloom) {
+        await ingest(site.key, "bloom", bloom);
+        results.push({ site: site.key, dataset: "bloom", ok: true });
+        console.log(`ok bloom ${site.key}`);
+      }
+    } catch (e) {
+      results.push({ site: site.key, dataset: "bloom", ok: false, detail: String(e).slice(0, 200) });
+      console.error(`FAIL bloom ${site.key}: ${String(e).slice(0, 200)}`);
+    }
   }
+} catch (e) {
+  fatalError = e;
+  console.error(`FAIL climate pull: ${String(e).slice(0, 300)}`);
 }
+const auditRequest = buildClimateAuditRequest({
+  runId,
+  startedMs,
+  finishedMs: Date.now(),
+  results,
+  ...(fatalError === undefined ? {} : { error: fatalError }),
+});
+try {
+  const response = await fetch(`${BASE}/audit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(auditRequest),
+  });
+  if (!response.ok) throw new Error(`audit -> ${response.status}: ${await response.text()}`);
+} catch (e) {
+  fatalError ??= e;
+  console.error(`FAIL audit: ${String(e).slice(0, 300)}`);
+}
+const failed = results.filter((result) => !result.ok).length;
 console.log(`done, failures: ${failed}`);
-process.exit(failed > 0 ? 1 : 0);
+process.exitCode = fatalError || failed > 0 ? 1 : 0;

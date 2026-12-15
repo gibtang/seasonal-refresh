@@ -2,7 +2,8 @@
 import { SITES, type SiteCfg } from "./config";
 import { UA, forecast, fx, holidays, holidaysGoogle, moonToday, sunTables, thsrcCheck } from "./fetchers";
 import { formatRunReport, sendTelegram } from "./notify";
-import { getIndex, getThsrcState, putSnapshot, setThsrcState } from "./store";
+import { buildRunAudit } from "./pure";
+import { getIndex, getRecentRunAudits, getThsrcState, putSnapshot, recordRunAudit, setThsrcState } from "./store";
 
 type Env = {
   DATA: R2Bucket;
@@ -16,6 +17,16 @@ type Env = {
 
 type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
 
+function isRunResult(value: unknown): value is RunResult {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Record<string, unknown>;
+  return (
+    typeof result.site === "string" &&
+    typeof result.dataset === "string" &&
+    typeof result.ok === "boolean" &&
+    (result.detail === undefined || typeof result.detail === "string")
+  );
+}
 
 const DETAIL_MAX = 300;
 function detail(e: unknown): string {
@@ -82,35 +93,58 @@ async function runHolidays(env: Env, sites: SiteCfg[], results: RunResult[], yea
   }
 }
 
-async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
-  const slot = cron === "0 3 * * *" ? "daily" : "6h";
-  const year = new Date().getUTCFullYear(); // request scope — module-scope Date is unreliable in Workers
-  const start = Date.now();
-  const results: RunResult[] = [];
-  const sites = Object.values(SITES);
-  await runShared(env, results);
-  // Climate + bloom come from GitHub Actions (scripts/climate-pull.mjs) — CF Workers
-  // egress is hard-throttled (429) by Open-Meteo's archive API. Worker cron keeps
-  // forecast/fx/moon/holidays/sun/THSRC only.
-  for (let i = 0; i < sites.length; i += 4) {
-    await Promise.all(sites.slice(i, i + 4).map((s) => refreshSite(env, s, results, year)));
-  }
-  // Holidays: nager.date returns empty bodies under concurrent load — run sequentially, paced
-  await runHolidays(env, sites, results, year);
-  if (slot === "daily") {
+async function recordAudit(env: Env, slot: string, results: RunResult[], start: number, error?: unknown): Promise<void> {
+  // Audit failure must never mask or break the run itself — best effort with a
+  // Telegram nudge so a broken audit trail is still observable.
+  try {
+    await recordRunAudit(env, buildRunAudit({ slot, results, startedMs: start, finishedMs: Date.now(), error }));
+  } catch (auditErr) {
     try {
-      results.push(await thsrcDetect(env));
-    } catch (e) {
-      results.push({ site: "taiwantrainprice", dataset: "thsrc", ok: false, detail: detail(e) });
+      await sendTelegram(env, `seasonal-refresh run_audit write FAILED: ${String(auditErr).slice(0, 200)}`);
+    } catch {
+      // A failed audit alert must not mask the run's own outcome.
     }
   }
-  await sendTelegram(env, formatRunReport(slot, results, Date.now() - start));
-  await env.DATA.put(
-    "_meta/lastrun.json",
-    JSON.stringify({ slot, finishedAt: new Date().toISOString(), durationMs: Date.now() - start, results }),
-    { httpMetadata: { contentType: "application/json" } }
-  );
-  return results;
+}
+
+async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
+  const start = Date.now();
+  const slot = cron === "0 3 * * *" ? "daily" : "6h";
+  const year = new Date().getUTCFullYear(); // request scope — module-scope Date is unreliable in Workers
+  const results: RunResult[] = [];
+  try {
+    const sites = Object.values(SITES);
+    await runShared(env, results);
+    // Climate + bloom come from GitHub Actions (scripts/climate-pull.mjs) — CF Workers
+    // egress is hard-throttled (429) by Open-Meteo's archive API. Worker cron keeps
+    // forecast/fx/moon/holidays/sun/THSRC only.
+    for (let i = 0; i < sites.length; i += 4) {
+      await Promise.all(sites.slice(i, i + 4).map((s) => refreshSite(env, s, results, year)));
+    }
+    // Holidays: nager.date returns empty bodies under concurrent load — run sequentially, paced
+    await runHolidays(env, sites, results, year);
+    if (slot === "daily") {
+      try {
+        results.push(await thsrcDetect(env));
+      } catch (e) {
+        results.push({ site: "taiwantrainprice", dataset: "thsrc", ok: false, detail: detail(e) });
+      }
+    }
+    await sendTelegram(env, formatRunReport(slot, results, Date.now() - start));
+    await env.DATA.put(
+      "_meta/lastrun.json",
+      JSON.stringify({ slot, finishedAt: new Date().toISOString(), durationMs: Date.now() - start, results }),
+      { httpMetadata: { contentType: "application/json" } }
+    );
+    // Durable full-run audit: outcome + every failure payload land in D1 (repo policy),
+    // not just the overwritten _meta/lastrun.json snapshot.
+    await recordAudit(env, slot, results, start);
+    return results;
+  } catch (e) {
+    // Capture partial dataset results and the original start time for cron and manual runs.
+    await recordAudit(env, slot, results, start, e);
+    throw e;
+  }
 }
 
 async function thsrcDetect(env: Env): Promise<RunResult> {
@@ -131,7 +165,11 @@ async function thsrcDetect(env: Env): Promise<RunResult> {
 
 export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runSlot(env, _event.cron).catch((e) => sendTelegram(env, `seasonal-refresh run CRASHED: ${String(e).slice(0, 300)}`)));
+    ctx.waitUntil(
+      runSlot(env, _event.cron).catch(async (e) => {
+        await sendTelegram(env, `seasonal-refresh run CRASHED: ${String(e).slice(0, 300)}`);
+      })
+    );
   },
 
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -171,6 +209,45 @@ export default {
       const meta = await putSnapshot(env, body.site, body.dataset, body.payload, body.validUntil);
       return Response.json({ ok: true, meta });
     }
+    if (url.pathname === "/audit" && req.method === "POST") {
+      const token = req.headers.get("Authorization")?.replace("Bearer ", "");
+      if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return new Response("invalid JSON", { status: 400 });
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return new Response("invalid run audit", { status: 400 });
+      }
+      const request = body as Record<string, unknown>;
+      if (
+        request.slot !== "climate" ||
+        typeof request.runId !== "string" ||
+        !request.runId ||
+        typeof request.startedMs !== "number" ||
+        !Number.isFinite(request.startedMs) ||
+        typeof request.finishedMs !== "number" ||
+        !Number.isFinite(request.finishedMs) ||
+        request.finishedMs < request.startedMs ||
+        !Array.isArray(request.results) ||
+        !request.results.every(isRunResult) ||
+        (request.error !== undefined && typeof request.error !== "string")
+      ) {
+        return new Response("invalid run audit", { status: 400 });
+      }
+      const audit = buildRunAudit({
+        slot: "climate",
+        results: request.results,
+        startedMs: request.startedMs,
+        finishedMs: request.finishedMs,
+        ...(request.error === undefined ? {} : { error: request.error }),
+      });
+      audit.runId = request.runId;
+      await recordRunAudit(env, audit);
+      return Response.json({ ok: true, runId: audit.runId }, { status: 201 });
+    }
     if (url.pathname === "/payload" && req.method === "GET") {
       const token = req.headers.get("Authorization")?.replace("Bearer ", "");
       if (!env.AUTH_TOKEN || token !== env.AUTH_TOKEN) return new Response("unauthorized", { status: 401 });
@@ -185,6 +262,10 @@ export default {
       const site = url.searchParams.get("site") ?? undefined;
       return Response.json(await getIndex(env, site));
     }
-    return new Response("seasonal-refresh up. POST /run (Bearer AUTH_TOKEN) | GET /lastrun | GET /status?site=", { status: 200 });
+    if (url.pathname === "/runs" && req.method === "GET") {
+      const limit = Number(url.searchParams.get("limit") ?? "20");
+      return Response.json(await getRecentRunAudits(env, Number.isFinite(limit) ? limit : 20));
+    }
+    return new Response("seasonal-refresh up. POST /run (Bearer AUTH_TOKEN) | GET /lastrun | GET /status?site= | GET /runs?limit=", { status: 200 });
   },
 };
