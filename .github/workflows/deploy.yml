@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, mac]
+    runs-on: [self-hosted, linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
