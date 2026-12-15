@@ -131,6 +131,13 @@ export function estimateBloom(
   };
 }
 
+// ---------- THSRC change detector (official TimeTable/Search JSON) ----------
+export type ThsrcSearchData = {
+  data?: {
+    DepartureTable?: { TrainItem?: { TrainNumber: string; DepartureTime: string; DestinationTime: string }[] } | null;
+    PriceTable?: { Coach?: string[]; Business?: string[]; Unreserved?: string[] } | null;
+  } | null;
+};
 // ---------- Run audit (D1 run_audit rows; policy: every run persists outcome) ----------
 export type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
 
@@ -184,22 +191,37 @@ export function extractFares(text: string): string[] {
   return matches.map((m) => m.replace(/[\s,]/g, "")).sort();
 }
 
-export function extractStationPairs(text: string): string[] {
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => /\d{2}:\d{2}/.test(l))
+// Timetable fingerprint: one "NNNN HH:MM-HH:MM" line per train, sorted for stability.
+export function thsrcTimetableLines(data: ThsrcSearchData): string[] {
+  const items = data.data?.DepartureTable?.TrainItem ?? [];
+  return items
+    .filter((t) => t?.TrainNumber && t.DepartureTime && t.DestinationTime)
+    .map((t) => `${t.TrainNumber} ${t.DepartureTime}-${t.DestinationTime}`)
     .sort();
-  return lines;
 }
 
-export function summarizeChanges(before: string[], after: string[]): string[] {
-  const setB = new Set(before);
-  const setA = new Set(after);
-  const added = [...setA].filter((x) => !setB.has(x)).slice(0, 10);
-  const removed = [...setB].filter((x) => !setA.has(x)).slice(0, 10);
-  const out: string[] = [];
-  if (added.length) out.push(`added: ${added.join(", ")}`);
-  if (removed.length) out.push(`removed: ${removed.join(", ")}`);
-  return out;
+// Fare fingerprint: "Coach $700/$350"-style rows straight from the API price table.
+export function thsrcFareLines(data: ThsrcSearchData): string[] {
+  const p = data.data?.PriceTable;
+  if (!p) return [];
+  const rows: string[] = [];
+  for (const [name, fares] of [["Coach", p.Coach], ["Business", p.Business], ["Unreserved", p.Unreserved]] as const) {
+    if (Array.isArray(fares) && fares.length) rows.push(`${name} ${fares.join("/")}`);
+  }
+  return rows.sort();
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Next upcoming Friday (or today when it is Friday) in Asia/Taipei (UTC+8, no DST).
+// A fixed weekday anchors the query so the fingerprint only moves when THSR's
+// schedule or fares actually move. Returns yyyy/mm/dd for the Search form.
+export function nextFridayTaipei(now = new Date()): string {
+  const taipei = new Date(now.getTime() + 8 * 3600000);
+  const daysAhead = (5 - taipei.getUTCDay() + 7) % 7;
+  const fri = new Date(taipei.getTime() + daysAhead * 86400000);
+  return `${fri.getUTCFullYear()}/${String(fri.getUTCMonth() + 1).padStart(2, "0")}/${String(fri.getUTCDate()).padStart(2, "0")}`;
 }

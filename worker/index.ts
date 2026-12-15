@@ -11,8 +11,7 @@ type Env = {
   AUTH_TOKEN?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
-  THSRC_FARE_URL?: string;
-  THSRC_TIMETABLE_URL?: string;
+  THSRC_SEARCH_URL?: string;
 };
 
 type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
@@ -148,19 +147,25 @@ async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
 }
 
 async function thsrcDetect(env: Env): Promise<RunResult> {
-  const fareUrl = env.THSRC_FARE_URL ?? "https://en.thsrc.com.tw/";
-  const timetableUrl = env.THSRC_TIMETABLE_URL ?? "https://www.thsrc.com.tw/timetable";
-  const check = await thsrcCheck(fareUrl, timetableUrl);
+  const apiUrl = env.THSRC_SEARCH_URL ?? "https://www.thsrc.com.tw/TimeTable/Search";
+  const check = await thsrcCheck(apiUrl);
   const prev = await getThsrcState(env);
   const changed = prev.lastSummary !== null && prev.lastSummary !== check.summary;
   await setThsrcState(env, check.summary, changed);
   if (changed) {
     await sendTelegram(
       env,
-      `THSRC change detected (previous check ${prev.changedAt ?? "?"}).\nFare/timetable fingerprint changed. Verify and update taiwantrainprice.com data.\n${fareUrl}`
+      `THSRC change detected (previous check ${prev.changedAt ?? "?"}).\n` +
+        `${check.trainCount} trains Taipei→Taichung; fares: ${check.fareLines.join("; ")}.\n` +
+        `Verify and update taiwantrainprice.com data.\n${apiUrl}`
     );
   }
-  return { site: "taiwantrainprice", dataset: "thsrc", ok: true, detail: changed ? "changed" : "no change" };
+  return {
+    site: "taiwantrainprice",
+    dataset: "thsrc",
+    ok: true,
+    detail: changed ? "changed" : `${check.trainCount} trains, no change`,
+  };
 }
 
 export default {

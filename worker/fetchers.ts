@@ -1,6 +1,6 @@
 // Dataset fetchers. Each returns a JSON-serializable payload tagged with its source.
 import { ALL_CURRENCIES, SITES, TZ_OFFSETS, type SiteCfg } from "./config";
-import { OPEN_METEO_ATTRIBUTION, estimateBloom, moonPhase, sunTimesUTC, fmtLocal, extractFares, extractStationPairs } from "./pure";
+import { OPEN_METEO_ATTRIBUTION, estimateBloom, moonPhase, sunTimesUTC, fmtLocal, nextFridayTaipei, sha256Hex, thsrcFareLines, thsrcTimetableLines, type ThsrcSearchData } from "./pure";
 
 export const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
 
@@ -147,17 +147,42 @@ export async function fx(): Promise<unknown> {
 
 // ---------- Bloom ----------
 // ---------- THSRC change detector ----------
-export async function thsrcCheck(fareUrl: string, timetableUrl: string): Promise<{
-  fareText: string;
-  timetableText: string;
+// Official TimeTable/Search JSON API (POST, form-encoded). Station fields are
+// names ("TaiPei") and time must be HH:MM — other formats get their input
+// rejected by THSR's WAF. TaiPei→TaiZhong exercises the fare table and the
+// full-day departure board the detector fingerprints.
+const THSRC_SEARCH_DEFAULT = "https://www.thsrc.com.tw/TimeTable/Search";
+
+export async function thsrcCheck(apiUrl: string = THSRC_SEARCH_DEFAULT): Promise<{
   summary: string;
+  trainCount: number;
+  fareLines: string[];
+  timetableLines: string[];
 }> {
-  const fareHtml = await text(fareUrl);
-  const timetableHtml = await text(timetableUrl);
-  const fareText = extractFares(fareHtml).join(",");
-  const timetableText = extractStationPairs(timetableHtml).slice(0, 200).join("\n");
-  const summary = `${fareText.length}:${timetableText.length}`;
-  return { fareText, timetableText, summary };
+  const body =
+    `SearchType=S&Lang=TW&StartStation=TaiPei&EndStation=TaiZhong` +
+    `&OutWardSearchDate=${encodeURIComponent(nextFridayTaipei())}&OutWardSearchTime=08%3A00` +
+    `&ReturnSearchDate=&ReturnSearchTime=&DiscountType=`;
+  const r = await fetch(apiUrl, {
+    method: "POST",
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+      Accept: "application/json, text/javascript, */*; q=0.01",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      Origin: "https://www.thsrc.com.tw",
+      Referer: "https://www.thsrc.com.tw/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c",
+      "X-Requested-With": "XMLHttpRequest",
+    },
+    body,
+  });
+  if (!r.ok) throw new Error(`${apiUrl} -> ${r.status}`);
+  const data = (await r.json()) as ThsrcSearchData;
+  if (!data.data?.DepartureTable) throw new Error(`${apiUrl}: response missing DepartureTable`);
+  const timetableLines = thsrcTimetableLines(data);
+  const fareLines = thsrcFareLines(data);
+  if (!timetableLines.length || !fareLines.length) throw new Error(`${apiUrl}: empty fare/timetable fingerprint`);
+  const canonical = `fares:${fareLines.join("|")}\ntimetable:${timetableLines.join("\n")}`;
+  return { summary: await sha256Hex(canonical), trainCount: timetableLines.length, fareLines, timetableLines };
 }
 
 export function moonToday(now = new Date()): unknown {

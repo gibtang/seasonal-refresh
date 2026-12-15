@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { thsrcFixture as fixture } from "./fixtures/thsrc-fixture";
+import { estimateBloom, moonPhase, nextFridayTaipei, sha256Hex, sunTimesUTC, thsrcFareLines, thsrcTimetableLines, yearSunTable, fmtLocal } from "../worker/pure";
 import { SITES, type SiteCfg } from "../worker/config";
 import { sunTables } from "../worker/fetchers";
-import { estimateBloom, extractFares, fmtLocal, moonPhase, summarizeChanges, sunTimesUTC, yearSunTable } from "../worker/pure";
 
 describe("sunTimesUTC", () => {
   it("Tokyo 2026-06-21: sunrise 04:32 JST (Jun20 19:32Z), ~14.5h day", () => {
@@ -95,17 +96,37 @@ describe("estimateBloom", () => {
   });
 });
 
-describe("fare extraction / diff", () => {
-  it("extracts NT$ fares, sorted, whitespace-normalized", () => {
-    const f = extractFares("Standard NT$1,500? No: NT$1500 and NT$ 720; Business NT$2,340");
-    // regex only captures plain digits after NT$ — commas break the number
-    expect(f).toContain("NT$1500");
-    expect(f).toContain("NT$720");
+describe("THSRC fingerprint extraction", () => {
+  it("one sorted line per train from DepartureTable", () => {
+    const lines = thsrcTimetableLines(fixture);
+    expect(lines).toEqual([
+      "0203 06:30-07:18",
+      "0603 06:51-07:51",
+      "0803 06:26-07:30",
+    ]);
   });
 
-  it("summarizes added and removed", () => {
-    const s = summarizeChanges(["a", "b"], ["b", "c"]);
-    expect(s.some((l) => l.includes("c"))).toBe(true);
-    expect(s.some((l) => l.includes("a"))).toBe(true);
+  it("fare rows from PriceTable with real amounts", () => {
+    expect(thsrcFareLines(fixture)).toEqual([
+      "Business $1250/$625",
+      "Coach $700/$350",
+      "Unreserved $675/$335",
+    ]);
+    expect(thsrcFareLines({ data: null })).toEqual([]);
+  });
+
+  it("sha256Hex is stable and length-distinguishing is not required", async () => {
+    expect(await sha256Hex("abc")).toHaveLength(64);
+    expect(await sha256Hex("abc")).toBe(await sha256Hex("abc"));
+    expect(await sha256Hex("abd")).not.toBe(await sha256Hex("abc"));
+  });
+
+  it("nextFridayTaipei anchors on Asia/Taipei (UTC+8) and rolls to the upcoming Friday", () => {
+    // Wed 2026-12-16 00:30Z = Wed 08:30 Taipei → Friday 12/18.
+    expect(nextFridayTaipei(new Date(Date.UTC(2026, 11, 16, 0, 30)))).toBe("2026/12/18");
+    // Thu 20:00Z is already Friday 04:00 Taipei → same-day Friday 12/18.
+    expect(nextFridayTaipei(new Date(Date.UTC(2026, 11, 17, 20, 0)))).toBe("2026/12/18");
+    // Sat 04:00 Taipei → next Friday 12/25.
+    expect(nextFridayTaipei(new Date(Date.UTC(2026, 11, 18, 20, 0)))).toBe("2026/12/25");
   });
 });
