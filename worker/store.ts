@@ -1,4 +1,5 @@
 // R2 + D1 writers.
+import type { RunAuditRow, RunResult } from "./pure";
 export type SnapshotMeta = { site: string; dataset: string; fetchedAt: string; validUntil?: string; source: string; bytes: number };
 
 export async function putSnapshot(
@@ -37,6 +38,33 @@ export async function getIndex(env: { DB: D1Database }, site?: string): Promise<
     ? env.DB.prepare("SELECT site, dataset, fetched_at, valid_until, source, bytes FROM snapshots WHERE site = ? ORDER BY dataset").bind(site)
     : env.DB.prepare("SELECT site, dataset, fetched_at, valid_until, source, bytes FROM snapshots ORDER BY site, dataset");
   return (await q.all()).results;
+}
+
+export async function recordRunAudit(env: { DB: D1Database }, a: RunAuditRow): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO run_audit (run_id, slot, started_at, finished_at, duration_ms, status, ok_count, fail_count, results_json, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(a.runId, a.slot, a.startedAt, a.finishedAt, a.durationMs, a.status, a.okCount, a.failCount, a.resultsJson, a.error)
+    .run();
+}
+
+export async function getRecentRunAudits(env: { DB: D1Database }, limit = 20): Promise<unknown> {
+  const r = await env.DB.prepare(
+    "SELECT run_id, slot, started_at, finished_at, duration_ms, status, ok_count, fail_count, results_json, error FROM run_audit ORDER BY started_at DESC LIMIT ?"
+  )
+    .bind(Math.min(Math.max(1, limit), 100))
+    .all();
+  return (r.results ?? []).map((row) => {
+    const o = row as Record<string, unknown>;
+    try {
+      o.results = JSON.parse(String(o.results_json));
+    } catch {
+      o.results = null;
+    }
+    delete o.results_json;
+    return o;
+  });
 }
 
 export async function getThsrcState(env: { DB: D1Database }): Promise<{ lastSummary: string | null; changedAt: string | null }> {
