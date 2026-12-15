@@ -50,6 +50,9 @@ async function ingest(site, dataset, payload, validUntil) {
 const round1 = (v) => Math.round(v * 10) / 10;
 const avg = (vals) => (vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0);
 
+// CC BY 4.0 attribution — mirror of OPEN_METEO_ATTRIBUTION in worker/pure.ts (kept in sync).
+const OPEN_METEO_ATTRIBUTION = { text: "Weather data by Open-Meteo.com", url: "https://open-meteo.com/" };
+
 function sleep(ms) {
   return new Promise((res) => setTimeout(res, ms));
 }
@@ -85,7 +88,12 @@ async function climateNormals(site) {
     });
     await sleep(1500); // archive API pace
   }
-  return { locations: out, period: `${YEAR - 5}-01-01..${YEAR - 1}-12-31`, source: "Open-Meteo ERA5 archive" };
+  return {
+    locations: out,
+    period: `${YEAR - 5}-01-01..${YEAR - 1}-12-31`,
+    source: "Open-Meteo ERA5 archive",
+    attribution: OPEN_METEO_ATTRIBUTION,
+  };
 }
 
 async function bloomEstimates(site) {
@@ -104,7 +112,12 @@ async function bloomEstimates(site) {
     out.push(estimateBloom({ ...base, gddFirst: derivedGdd }, means, YEAR));
     await sleep(1500);
   }
-  return { bloom: out, note: "Estimates: 30-yr averages adjusted by current-year growing-degree-days. Verify with local reports.", source: "JMA/KMA norms + Open-Meteo ERA5" };
+  return {
+    bloom: out,
+    note: "Estimates: 30-yr averages adjusted by current-year growing-degree-days. Verify with local reports.",
+    source: "JMA/KMA norms + Open-Meteo ERA5",
+    attribution: OPEN_METEO_ATTRIBUTION,
+  };
 }
 
 // Mean cumulative positive-degree-days from Jan 1 to the 30-yr average first-bloom date,

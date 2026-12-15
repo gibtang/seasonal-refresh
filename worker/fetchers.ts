@@ -1,6 +1,6 @@
 // Dataset fetchers. Each returns a JSON-serializable payload tagged with its source.
 import { ALL_CURRENCIES, SITES, TZ_OFFSETS, type SiteCfg } from "./config";
-import { estimateBloom, moonPhase, sunTimesUTC, fmtLocal, extractFares, extractStationPairs } from "./pure";
+import { OPEN_METEO_ATTRIBUTION, estimateBloom, moonPhase, sunTimesUTC, fmtLocal, extractFares, extractStationPairs } from "./pure";
 
 export const UA = "seasonal-refresh/1.0 (gibtang ops worker)";
 
@@ -68,6 +68,7 @@ export async function forecast(site: SiteCfg): Promise<unknown> {
       };
     }),
     source: "Open-Meteo forecast",
+    attribution: OPEN_METEO_ATTRIBUTION,
   };
 }
 
