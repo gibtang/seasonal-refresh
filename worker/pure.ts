@@ -123,6 +123,52 @@ export function estimateBloom(
   };
 }
 
+// ---------- Run audit (D1 run_audit rows; policy: every run persists outcome) ----------
+export type RunResult = { site: string; dataset: string; ok: boolean; detail?: string };
+
+export type RunAuditRow = {
+  runId: string;
+  slot: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  status: "ok" | "partial" | "failed" | "crashed";
+  okCount: number;
+  failCount: number;
+  resultsJson: string; // full per-dataset results, failure detail payloads included
+  error: string | null;
+};
+
+export function runAuditStatus(results: RunResult[]): "ok" | "partial" | "failed" {
+  if (!results.length) return "failed"; // nothing ran at all
+  if (results.every((r) => r.ok)) return "ok";
+  return results.some((r) => r.ok) ? "partial" : "failed";
+}
+
+export function buildRunAudit(args: {
+  slot: string;
+  results: RunResult[];
+  startedMs: number;
+  finishedMs: number;
+  error?: unknown;
+}): RunAuditRow {
+  const startedAt = new Date(args.startedMs).toISOString();
+  const finishedAt = new Date(args.finishedMs).toISOString();
+  const crashed = args.error !== undefined;
+  return {
+    runId: `${args.slot}:${startedAt}`,
+    slot: args.slot,
+    startedAt,
+    finishedAt,
+    durationMs: args.finishedMs - args.startedMs,
+    status: crashed ? "crashed" : runAuditStatus(args.results),
+    okCount: args.results.filter((r) => r.ok).length,
+    failCount: args.results.filter((r) => !r.ok).length,
+    resultsJson: JSON.stringify(args.results),
+    error: crashed ? String(args.error).slice(0, 500) : null,
+  };
+}
+
 // ---------- Field diff (THSRC change detector) ----------
 // Compare extracted numeric fare rows and timetable text, ignoring layout noise.
 export function extractFares(text: string): string[] {
