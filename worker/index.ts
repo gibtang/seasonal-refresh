@@ -108,7 +108,7 @@ async function recordAudit(env: Env, slot: string, results: RunResult[], start: 
 
 async function runSlot(env: Env, cron: string): Promise<RunResult[]> {
   const start = Date.now();
-  const slot = cron === "0 3 * * *" ? "daily" : "6h";
+  const slot = cron === "0 23 * * *" ? "daily" : "6h";
   const year = new Date().getUTCFullYear(); // request scope — module-scope Date is unreliable in Workers
   const results: RunResult[] = [];
   try {
